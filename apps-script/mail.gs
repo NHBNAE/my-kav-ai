@@ -1,18 +1,20 @@
 // Gmail bridge for Kav AI. Paste into a new project at script.google.com (the account that sends the mail).
-// 1. Fill CONTACTS. The phone server receives the names; an address is passed to it only when the caller asks for the details.
-// 2. Project Settings > Script properties: add SECRET with a long random value (the same value as MAIL_SECRET in Render).
-// 3. Run the function authorize once and approve the permissions.
-// 4. Deploy > New deployment > Web app. Execute as: Me. Who has access: Anyone.
-// 5. Copy the web app URL (ends with /exec) to MAIL_SCRIPT_URL in Render.
+// The phone line can search this mailbox for a person's address by name, and send mail to an address found there.
+// 1. Project Settings > Script properties: add SECRET with a long random value (the same value as MAIL_SECRET in Render).
+// 2. Run the function authorize once and approve the permissions.
+// 3. Deploy > New deployment > Web app. Execute as: Me. Who has access: Anyone.
+// 4. Copy the web app URL (ends with /exec) to MAIL_SCRIPT_URL in Render.
 // After any change here: Deploy > Manage deployments > edit > New version.
 
+// Optional: fixed contacts, listed before whatever the search finds.
 const CONTACTS = [
-  // { name: 'השם כפי שתאמר אותו', email: 'someone@example.com', fullName: 'שם מלא (לא חובה)' },
+  // { name: 'השם כפי שתאמר אותו', email: 'someone@example.com' },
 ];
 const DAILY_LIMIT = 20; // at most this many messages a day
 
 function authorize() {
   GmailApp.getAliases();
+  Session.getEffectiveUser().getEmail();
 }
 
 function doPost(e) {
@@ -20,8 +22,7 @@ function doPost(e) {
     const req = JSON.parse(e.postData.contents);
     const secret = PropertiesService.getScriptProperties().getProperty('SECRET');
     if (!secret || secret.length < 16 || req.secret !== secret) return reply({ ok: false, error: 'unauthorized' });
-    if (req.action === 'contacts') return reply({ ok: true, names: CONTACTS.map(function (c) { return c.name; }) });
-    if (req.action === 'details') return reply(details(req));
+    if (req.action === 'find') return reply(find(req));
     if (req.action === 'send') return reply(send(req));
     return reply({ ok: false, error: 'unknown action' });
   } catch (err) {
@@ -29,18 +30,80 @@ function doPost(e) {
   }
 }
 
-function find(name) {
-  return CONTACTS.filter(function (c) { return c.name === name; })[0];
+const ADDRESS = /^[^\s<>(){},;:"'\\]+@[^\s<>(){},;:"'\\]+\.[A-Za-z]{2,}$/;
+
+// "Name <a@b.com>, c@d.com" -> [{ name, email }]
+function parseList(header) {
+  return String(header || '').split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map(function (part) {
+    const m = /^\s*"?(.*?)"?\s*<([^<>]+)>\s*$/.exec(part);
+    return { name: m ? m[1].trim() : '', email: (m ? m[2] : part).trim().toLowerCase() };
+  }).filter(function (a) { return ADDRESS.test(a.email); });
 }
 
-function details(req) {
-  const c = find(req.contact);
-  return c ? { ok: true, email: c.email, fullName: c.fullName || '' } : { ok: false, error: 'unknown contact' };
+// every word of the searched name appears in the text
+function matches(text, query) {
+  const t = String(text).toLowerCase();
+  return query.toLowerCase().split(/\s+/).every(function (w) { return t.indexOf(w) >= 0; });
+}
+
+function find(req) {
+  const queries = [].concat(req.names || []).slice(0, 4)
+    .map(function (q) { return String(q).replace(/["(){}:\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60); })
+    .filter(function (q) { return q.length >= 2; });
+  if (!queries.length) return { ok: false, error: 'empty name' };
+  const me = Session.getEffectiveUser().getEmail().toLowerCase();
+  const found = {};
+  const add = function (a, kind) {
+    const x = found[a.email] || (found[a.email] = { email: a.email, name: '', sent: false, inText: kind === 'text', fixed: false, count: 0 });
+    if (!x.name) x.name = a.name;
+    if (kind === 'sent') x.sent = true;
+    if (kind === 'fixed') x.fixed = true;
+    if (kind !== 'text') x.inText = false;
+    x.count++;
+  };
+  CONTACTS.forEach(function (c) {
+    if (queries.some(function (q) { return matches(c.name, q); })) add({ name: c.name, email: c.email.toLowerCase() }, 'fixed');
+  });
+  // first the senders and recipients of messages
+  queries.forEach(function (q) {
+    GmailApp.search('from:("' + q + '") OR to:("' + q + '") OR cc:("' + q + '")', 0, 25).forEach(function (thread) {
+      thread.getMessages().slice(-10).forEach(function (m) {
+        const from = parseList(m.getFrom());
+        const mine = from.some(function (a) { return a.email === me; });
+        from.concat(parseList(m.getTo()), parseList(m.getCc())).forEach(function (a) {
+          if (a.email !== me && matches(a.name + ' ' + a.email, q)) add(a, mine ? 'sent' : 'header');
+        });
+      });
+    });
+  });
+  // nothing there: look for an address written on the same line as the name inside a message
+  if (!Object.keys(found).length) {
+    queries.forEach(function (q) {
+      GmailApp.search('"' + q + '"', 0, 10).forEach(function (thread) {
+        thread.getMessages().slice(-5).forEach(function (m) {
+          m.getPlainBody().split('\n').filter(function (line) { return matches(line, q); }).forEach(function (line) {
+            (line.match(/[^\s<>(){},;:"'\\\[\]]+@[^\s<>(){},;:"'\\\[\]]+\.[A-Za-z]{2,}/g) || []).forEach(function (email) {
+              if (email.toLowerCase() !== me) add({ name: '', email: email.toLowerCase() }, 'text');
+            });
+          });
+        });
+      });
+    });
+  }
+  const rank = function (x) { return (x.fixed ? 2000000 : 0) + (x.sent ? 1000000 : 0) + x.count; };
+  const results = Object.keys(found).map(function (k) { return found[k]; }).sort(function (a, b) { return rank(b) - rank(a); }).slice(0, 5);
+  return { ok: true, results: results.map(function (x) { return { email: x.email, name: x.name, sent: x.sent || x.fixed, inText: x.inText }; }) };
+}
+
+// mail goes only to a fixed contact or to an address that already appears in this mailbox
+function known(email) {
+  if (CONTACTS.some(function (c) { return c.email.toLowerCase() === email; })) return true;
+  return GmailApp.search('from:' + email + ' OR to:' + email + ' OR cc:' + email + ' OR "' + email + '"', 0, 1).length > 0;
 }
 
 function send(req) {
-  const contact = find(req.contact);
-  if (!contact) return { ok: false, error: 'unknown contact' };
+  const email = String(req.email || '').trim().toLowerCase();
+  if (!ADDRESS.test(email) || !known(email)) return { ok: false, error: 'unknown address' };
   const subject = String(req.subject || '').slice(0, 200);
   const body = String(req.body || '').slice(0, 3000);
   if (!subject || !body) return { ok: false, error: 'empty message' };
@@ -52,7 +115,7 @@ function send(req) {
     const saved = String(props.getProperty('COUNT') || '').split(':');
     const count = saved[0] === day ? Number(saved[1]) : 0;
     if (count >= DAILY_LIMIT) return { ok: false, error: 'daily limit' };
-    GmailApp.sendEmail(contact.email, subject, body);
+    GmailApp.sendEmail(email, subject, body);
     props.setProperty('COUNT', day + ':' + (count + 1));
     return { ok: true };
   } finally {
