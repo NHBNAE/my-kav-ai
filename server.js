@@ -436,6 +436,7 @@ async function takeMedia(s) {
 }
 
 // ---------- email: the caller asks by voice, the model writes a draft, and it is sent only after the caller presses 1 ----------
+// nothing is ever sent or announced on its own: a draft exists only after the caller asked for it
 // The mail goes out through a Google Apps Script web app (apps-script/mail.gs) in the owner's account; it holds the contact addresses.
 const MAIL_URL = String(process.env.MAIL_SCRIPT_URL || '').trim();
 const MAIL_SECRET = String(process.env.MAIL_SECRET || '').trim();
@@ -479,28 +480,70 @@ function startDraft(s, names, a) {
   s.draft = { contact, subject, body };
   return { status: 'draft prepared, not sent' };
 }
-// reads the draft with the Yemot voice (word for word what will be sent) and waits for 1
-const mailAsk = (s, again) => {
+// reads the draft with the Yemot voice (word for word what will be sent), or the given lines, and then the menu
+const MAIL_MENU = 'לשליחה הקש 1 לנוסח חדש הקש 2 לביטול וחזרה לשיחה הקש 3 לפרטי הנמען הקש 4';
+const mailAsk = (s, lines) => {
   s.n++;
   s.mode = 'mail';
   s.p = 'E' + s.e + s.n;
   const d = s.draft;
-  const say = (again ? [again] : ['טיוטת מייל אל ' + d.contact, 'הנושא', d.subject, 'ההודעה', d.body]).concat('לשליחה הקש 1 לביטול הקש 2 לשמיעה חוזרת הקש 3');
+  const say = (lines || ['טיוטת מייל אל ' + d.contact, 'הנושא', d.subject, 'ההודעה', d.body]).concat(MAIL_MENU);
   return 'read=' + say.map(x => 't-' + sp(x)).join('.') + '=' + s.p + ',no,1,1,15' + TAP_EMPTY;
 };
+const mailNote = (s, text) => {
+  s.h.push({ role: 'user', parts: [{ text: '[בחירה במקשים]' }] }, { role: 'model', parts: [{ text }] });
+  if (s.h.length > 12) s.h = s.h.slice(-12);
+};
+// an email address spelled out, because the Yemot voice cannot read it as written
+const SPELL = { a: 'איי', b: 'בי', c: 'סי', d: 'די', e: 'אי', f: 'אף', g: 'ג׳י', h: 'אייץ׳', i: 'איי כמו אייס', j: 'ג׳יי', k: 'קיי', l: 'אל', m: 'אם', n: 'אן', o: 'או', p: 'פי', q: 'קיו', r: 'אר', s: 'אס', t: 'טי', u: 'יו', v: 'וי', w: 'דאבל יו', x: 'אקס', y: 'וואי', z: 'זד', '.': 'נקודה', '@': 'שטרודל', '-': 'מקף', '_': 'קו תחתון', '+': 'פלוס' };
+const spellEmail = a => {
+  const [user, domain] = String(a).toLowerCase().split('@');
+  const spell = x => [...x].map(c => SPELL[c] || c).join(' ');
+  return spell(user) + ' שטרודל ' + (domain === 'gmail.com' ? 'ג׳ימייל נקודה קום' : spell(domain || ''));
+};
+async function mailDetails(s) {
+  try {
+    const j = await mailCall({ action: 'details', contact: s.draft.contact }, 10000, Date.now() + 12000);
+    if (!j.ok || !j.email) throw new Error(String(j.error || 'no details'));
+    return ['השם ברשימה ' + s.draft.contact].concat(j.fullName ? ['השם המלא ' + j.fullName] : [], ['הכתובת ' + spellEmail(j.email)]);
+  } catch (e) {
+    console.error('mail details failed:', String(e.message).slice(0, 120));
+    return ['לא הצלחתי לקבל את פרטי הנמען'];
+  }
+}
+// a new wording of the same message; the recipient never changes here
+async function mailRewrite(s) {
+  const d = s.draft;
+  const sys = 'כללי יסוד קבועים: ' + RULES + ' עליך לנסח מחדש טיוטת מייל. שמור על אותה משמעות ועל אותם פרטים, בלי להוסיף עובדות, ושנה את הניסוח. החזר אך ורק JSON בצורה {"subject":"...","body":"..."}';
+  const a = await textGen({ systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: 'user', parts: [{ text: JSON.stringify({ subject: d.subject, body: d.body }) }] }] }, Date.now() + 30000);
+  const text = ((((a.candidates || [])[0] || {}).content || {}).parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
+  const j = JSON.parse((/\{[\s\S]*\}/.exec(text) || [''])[0]);
+  const subject = String(j.subject || '').replace(/\s+/g, ' ').trim().slice(0, 150);
+  const body = String(j.body || '').trim().slice(0, 1500);
+  if (!subject || !body) throw new Error('empty rewrite');
+  s.draft = { contact: d.contact, subject, body };
+  mailNote(s, 'ניסחתי מחדש, עדיין לא נשלח. אל: ' + d.contact + '. נושא: ' + subject + '. הודעה: ' + body);
+}
 async function mailStep(s, q, id) {
   const d = digitsOf(q[s.p]);
-  if (d === '3') return mailAsk(s);
-  if (d !== '1' && d !== '2') {
+  if (s.draft && (d === '2' || d === '4')) {
+    s.miss = 0;
+    if (d === '4') return mailAsk(s, await mailDetails(s));
+    try { await mailRewrite(s); } catch (e) {
+      console.error(id, 'mail rewrite failed:', String(e.message).slice(0, 120));
+      return mailAsk(s, ['לא הצלחתי לנסח מחדש והטיוטה הקודמת נשארה']);
+    }
+    return mailAsk(s);
+  }
+  if (d !== '1' && d !== '3') {
     s.miss = (s.miss || 0) + 1;
-    if (s.miss < 3) return mailAsk(s, 'לא התקבלה בחירה');
+    if (s.draft && s.miss < 3) return mailAsk(s, ['לא התקבלה בחירה']);
   }
   // the draft is taken off the call before sending, so it can never be sent twice
   const draft = s.draft;
   s.draft = null;
   s.miss = 0;
-  const note = x => s.h.push({ role: 'user', parts: [{ text: '[בחירה במקשים]' }] }, { role: 'model', parts: [{ text: x }] });
-  if (d !== '1' || !draft) { note('הטיוטה בוטלה ולא נשלחה'); return tapAny(s, 't-' + sp('המייל לא נשלח')); }
+  if (d !== '1' || !draft) { mailNote(s, 'הטיוטה בוטלה ולא נשלחה'); return tapAny(s, 't-' + sp('המייל בוטל אפשר להמשיך בשיחה')); }
   let said;
   try {
     const j = await mailCall({ action: 'send', ...draft }, 25000, Date.now() + 30000);
@@ -511,7 +554,7 @@ async function mailStep(s, q, id) {
     console.error(id, 'mail send failed:', String(e.message).slice(0, 120));
     said = 'לא ידוע אם המייל נשלח בדקו בתיבת הדואר היוצא';
   }
-  note(said);
+  mailNote(s, said);
   return tapAny(s, 't-' + sp(said));
 }
 
