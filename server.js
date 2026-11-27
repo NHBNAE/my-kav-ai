@@ -534,7 +534,7 @@ async function mailCaptureStep(s, q, id, T0) {
   try {
     const audio = await download(filename, deadline, s.d);
     del(filename, s.d);
-    const a = await gem(TEXT_MODEL, { contents: [{ role: 'user', parts: [{ text: 'תמלל במדויק את ההקלטה בעברית. החזר רק את המילים שנאמרו, ללא הסברים. אם מדובר בכתובת דואר אלקטרוני, כתוב אותה באותיות לטיניות ובסימני @ ונקודה ככל שניתן.' }, { inlineData: { mimeType: 'audio/wav', data: audio.toString('base64') } }] }] }, deadline, 'text', { ms: 25000 });
+    const a = await textGen({ contents: [{ role: 'user', parts: [{ text: 'תמלל במדויק את ההקלטה בעברית. החזר רק את המילים שנאמרו, ללא הסברים. אם מדובר בכתובת דואר אלקטרוני, כתוב אותה באותיות לטיניות ובסימני @ ונקודה ככל שניתן.' }, { inlineData: { mimeType: 'audio/wav', data: audio.toString('base64') } }] }] }, deadline);
     const transcript = ((((a.candidates || [])[0] || {}).content || {}).parts || []).filter(p => !p.thought).map(p => p.text || '').join('').trim().replace(/^["'״“]|["'״”]$/g, '').slice(0, field === 'body' ? 1500 : 200);
     if (!transcript) return mailCaptureMenu(s, 'לא הצלחתי להבין את ההקלטה, נסו שוב');
     s.mailCapture[field] = transcript;
