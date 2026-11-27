@@ -435,7 +435,7 @@ async function takeMedia(s) {
   return r && r.name ? 'f-' + s.d + '/' + r.name : 't-' + sp('לא הצלחתי להכין את הקובץ');
 }
 
-// ---------- email: the caller asks by voice, the model writes a draft, and it is sent only after the caller presses 1 ----------
+// ---------- email: the caller asks by voice, the model writes a draft, and it is sent only after the caller presses 3 ----------
 // nothing is ever sent or announced on its own: a draft exists only after the caller asked for it
 // The mail goes out through a Google Apps Script web app (apps-script/mail.gs) in the owner's account; it holds the contact addresses.
 const MAIL_URL = String(process.env.MAIL_SCRIPT_URL || '').trim();
@@ -481,7 +481,7 @@ function startDraft(s, names, a) {
   return { status: 'draft prepared, not sent' };
 }
 // reads the draft with the Yemot voice (word for word what will be sent), or the given lines, and then the menu
-const MAIL_MENU = 'לשליחה הקש 1 לנוסח חדש הקש 2 לביטול וחזרה לשיחה הקש 3 לפרטי הנמען הקש 4';
+const MAIL_MENU = 'להקלטת הודעה לגמיני הקש 1 לכתיבת הודעה הקש 2 לשליחה הקש 3 לנוסח חדש הקש 4 לביטול וחזרה לשיחה הקש 5 לפרטי הנמען הקש 6';
 const mailAsk = (s, lines) => {
   s.n++;
   s.mode = 'mail';
@@ -526,16 +526,26 @@ async function mailRewrite(s) {
 }
 async function mailStep(s, q, id) {
   const d = digitsOf(q[s.p]);
-  if (s.draft && (d === '2' || d === '4')) {
+  // 1 and 2: a new message to the model, recorded or typed, exactly as before the draft; the draft stays in the conversation, unsent
+  if (d === '1' || d === '2') {
     s.miss = 0;
-    if (d === '4') return mailAsk(s, await mailDetails(s));
+    s.draft = null;
+    if (d === '1') return askFor(s, recPre(s));
+    s.buf = '';
+    const help = s.kbSeen ? KB_SHORT : KB_START;
+    s.kbSeen = true;
+    return kbAsk(s, 't-' + help);
+  }
+  if (s.draft && (d === '4' || d === '6')) {
+    s.miss = 0;
+    if (d === '6') return mailAsk(s, await mailDetails(s));
     try { await mailRewrite(s); } catch (e) {
       console.error(id, 'mail rewrite failed:', String(e.message).slice(0, 120));
       return mailAsk(s, ['לא הצלחתי לנסח מחדש והטיוטה הקודמת נשארה']);
     }
     return mailAsk(s);
   }
-  if (d !== '1' && d !== '3') {
+  if (d !== '3' && d !== '5') {
     s.miss = (s.miss || 0) + 1;
     if (s.draft && s.miss < 3) return mailAsk(s, ['לא התקבלה בחירה']);
   }
@@ -543,7 +553,7 @@ async function mailStep(s, q, id) {
   const draft = s.draft;
   s.draft = null;
   s.miss = 0;
-  if (d !== '1' || !draft) { mailNote(s, 'הטיוטה בוטלה ולא נשלחה'); return tapAny(s, 't-' + sp('המייל בוטל אפשר להמשיך בשיחה')); }
+  if (d !== '3' || !draft) { mailNote(s, 'הטיוטה בוטלה ולא נשלחה'); return tapAny(s, 't-' + sp('המייל בוטל אפשר להמשיך בשיחה')); }
   let said;
   try {
     const j = await mailCall({ action: 'send', ...draft }, 25000, Date.now() + 30000);
