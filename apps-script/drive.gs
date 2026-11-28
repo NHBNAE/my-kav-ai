@@ -17,15 +17,19 @@ function driveAction(req) {
 }
 
 function driveList_(req) {
-  const query = String(req.query || '').trim().slice(0, 120);
+  const query = String(req.query || '').trim().toLowerCase().slice(0, 120);
   const folderId = String(req.folderId || '').trim();
-  let folder = folderId ? DriveApp.getFolderById(folderId) : DriveApp.getRootFolder();
-  const files = folder.getFiles();
+  const files = DriveApp.searchFiles("trashed = false");
   const results = [];
   while (files.hasNext() && results.length < 30) {
     const f = files.next();
-    if (f.isTrashed()) continue;
-    if (query && f.getName().toLowerCase().indexOf(query.toLowerCase()) < 0) continue;
+    if (query && f.getName().toLowerCase().indexOf(query) < 0) continue;
+    if (folderId) {
+      const parents = f.getParents();
+      let inFolder = false;
+      while (parents.hasNext()) if (parents.next().getId() === folderId) { inFolder = true; break; }
+      if (!inFolder) continue;
+    }
     results.push({ id: f.getId(), name: f.getName(), mimeType: f.getMimeType(), modified: f.getLastUpdated().toISOString() });
   }
   return { ok: true, files: results };
