@@ -50,6 +50,7 @@ function doPost(e) {
     if (!secret || secret.length < 16 || req.secret !== secret) return reply({ ok: false, error: 'unauthorized' });
     if (req.action === 'find') return reply(find(req));
     if (req.action === 'send') return reply(send(req));
+    if (req.action === 'drive') return reply(driveAction(req));
     return reply({ ok: false, error: 'unknown action' });
   } catch (err) {
     return reply({ ok: false, error: String(err) });
@@ -163,4 +164,55 @@ function send(req) {
 
 function reply(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+
+
+// Drive bridge. The caller must confirm file-changing actions before invoking them.
+// Uses the same Google account that owns this Apps Script deployment.
+function driveAction(req) {
+  const action = String(req.driveAction || '');
+  const id = String(req.fileId || '').trim();
+  if (action === 'list' || action === 'search') {
+    const q = action === 'search' ? String(req.query || '').trim().slice(0, 200) : '';
+    let files;
+    if (q) {
+      const escaped = q.replace(/\\\\/g, '\\\\\\\\'').replace(/'/g, "\\\\'");
+      files = DriveApp.searchFiles("trashed = false and name contains '" + escaped + "'");
+    } else {
+      files = DriveApp.getRootFolder().getFiles();
+    }
+    const out = [];
+    while (files.hasNext() && out.length < 30) {
+      const f = files.next();
+      out.push({ id: f.getId(), name: f.getName(), mimeType: f.getMimeType(), url: f.getUrl(), updated: f.getLastUpdated().toISOString() });
+    }
+    return { ok: true, files: out };
+  }
+  if (action === 'read') {
+    if (!id) return { ok: false, error: 'missing fileId' };
+    const f = DriveApp.getFileById(id);
+    if (f.getMimeType() !== MimeType.GOOGLE_DOCS && !/^(text\\/|application\\/json)/i.test(f.getMimeType())) {
+      return { ok: false, error: 'unsupported file type; text files and Google Docs only' };
+    }
+    let content = f.getMimeType() === MimeType.GOOGLE_DOCS
+      ? DocumentApp.openById(id).getBody().getText()
+      : f.getBlob().getDataAsString('UTF-8');
+    return { ok: true, name: f.getName(), content: content.slice(0, 20000) };
+  }
+  if (action === 'create') {
+    const name = String(req.name || '').trim().slice(0, 150);
+    const content = String(req.content || '').slice(0, 20000);
+    if (!name || !content) return { ok: false, error: 'name and content required' };
+    const f = DriveApp.createFile(name, content, MimeType.PLAIN_TEXT);
+    return { ok: true, id: f.getId(), name: f.getName(), url: f.getUrl() };
+  }
+  if (action === 'rename') {
+    if (!id) return { ok: false, error: 'missing fileId' };
+    const name = String(req.name || '').trim().slice(0, 150);
+    if (!name) return { ok: false, error: 'missing name' };
+    const f = DriveApp.getFileById(id);
+    f.setName(name);
+    return { ok: true, id: f.getId(), name: f.getName() };
+  }
+  return { ok: false, error: 'unsupported drive action' };
 }
