@@ -50,6 +50,7 @@ function doPost(e) {
     if (!secret || secret.length < 16 || req.secret !== secret) return reply({ ok: false, error: 'unauthorized' });
     if (req.action === 'find') return reply(find(req));
     if (req.action === 'send') return reply(send(req));
+    if (/^drive_/.test(String(req.action || ''))) return reply(driveAction(req));
     return reply({ ok: false, error: 'unknown action' });
   } catch (err) {
     return reply({ ok: false, error: String(err) });
