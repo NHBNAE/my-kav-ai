@@ -448,15 +448,18 @@ const MAIL_HINT = ' יש לך כלי prepare_email. הפעל אותו בכל פ�
 const NO_MAIL_HINT = ' כרגע אין לך אפשרות לשלוח מייל. אם המשתמש מבקש זאת אמור זאת בקצרה, ולעולם אל תאמר ששלחת.';
 const DRIVE_PHONES = keyList(process.env.DRIVE_PHONES || process.env.MAIL_PHONES).map(localPhone).filter(Boolean);
 const HAS_DRIVE = !!(MAIL_URL && MAIL_SECRET && DRIVE_PHONES.length && API_KEY);
-const DRIVE_HINT = 'יש לך כלי drive_files לגישה לקבצים ב-Google Drive. השתמש בו רק כאשר המשתמש מבקש במפורש פעולה ב-Drive. כרגע מותר רק לחפש/לרשום קבצים ולקרוא קובצי טקסט. אל תיצור, תשנה, תשתף או תמחק קבצים. אם המשתמש מבקש פעולה כזו, אמור שפעולות שינוי עדיין אינן זמינות. בקש חיפוש או קריאה ממוקדים; אל תחשוף מזהי קבצים אלא אם צריך.';
+const DRIVE_HINT = 'יש לך כלי drive_files לגישה ל-Google Drive. השתמש בו רק לבקשה מפורשת של המשתמש. אפשר לחפש/לרשום קבצים, לקרוא קובצי טקסט, ליצור קובץ טקסט, לעדכן קובץ טקסט קיים ולהעביר קובץ לאשפה. לפעולה שמשנה או מסירה תוכן: תחילה הצג בקול את שם הקובץ ואת השינוי המדויק, בקש אישור מפורש, ורק לאחר שהמשתמש אישר במפורש באותה שיחה הפעל את הכלי עם confirmed=true. לעולם אל תסיק אישור משתיקה או מהקשר. למחיקה אמור שהקובץ יועבר לאשפה. אל תשתף קבצים או תשנה הרשאות. אל תחשוף מזהי קבצים אלא אם צריך.';
 const DRIVE_DECL = {
   name: 'drive_files',
-  description: 'Search/list files in Google Drive or read a text file, only when explicitly requested.',
+  description: 'Search/list/read text files, create/update text files, or move a file to trash in Google Drive, only when explicitly requested. Mutations require explicit confirmation.',
   parameters: { type: 'OBJECT', properties: {
-    action: { type: 'STRING', enum: ['drive_list','drive_read'] },
+    action: { type: 'STRING', enum: ['drive_list','drive_read','drive_create','drive_update','drive_trash'] },
     query: { type: 'STRING', description: 'Name fragment for drive_list' },
-    fileId: { type: 'STRING', description: 'Exact file ID from a previous list result for drive_read' },
-    folderId: { type: 'STRING', description: 'Optional folder ID to list' }
+    fileId: { type: 'STRING', description: 'Exact file ID from a previous list result' },
+    folderId: { type: 'STRING', description: 'Optional folder ID for listing or creating' },
+    name: { type: 'STRING', description: 'New file name for drive_create' },
+    content: { type: 'STRING', description: 'Full text content for create or update' },
+    confirmed: { type: 'BOOLEAN', description: 'True only after the user explicitly confirms the exact mutation in this conversation' }
   }, required: ['action'] }
 };
 async function driveCall(payload, ms, deadline) {
@@ -751,11 +754,25 @@ async function askModel(sys, contents, deadline, s) {
         console.log('play found:', String(args.number));
         out = startFound(s, args.number);
       } else if (c.functionCall.name === 'drive_files') {
-        if (!drive || !['drive_list','drive_read'].includes(String(args.action))) {
+        const driveActions = ['drive_list','drive_read','drive_create','drive_update','drive_trash'];
+        const action = String(args.action || '');
+        const mutation = ['drive_create','drive_update','drive_trash'].includes(action);
+        if (!drive || !driveActions.includes(action)) {
           out = { ok: false, error: 'Drive unavailable or unsupported action' };
+        } else if (mutation && args.confirmed !== true) {
+          out = { ok: false, error: 'Explicit confirmation required before changing Drive' };
         } else {
-          try { out = await driveCall({ action: args.action, query: String(args.query || '').slice(0,120), fileId: String(args.fileId || ''), folderId: String(args.folderId || '') }, 25000, deadline); }
-          catch (e) { out = { ok: false, error: String(e.message).slice(0,160) }; }
+          try {
+            out = await driveCall({
+              action,
+              query: String(args.query || '').slice(0,120),
+              fileId: String(args.fileId || ''),
+              folderId: String(args.folderId || ''),
+              name: String(args.name || '').slice(0,180),
+              content: String(args.content || '').slice(0,20000),
+              confirmed: mutation && args.confirmed === true
+            }, 25000, deadline);
+          } catch (e) { out = { ok: false, error: String(e.message).slice(0,160) }; }
         }
       } else if (c.functionCall.name === 'prepare_email') {
         console.log('mail prepare');
