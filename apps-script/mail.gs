@@ -131,7 +131,8 @@ function find(req) {
   return { ok: true, contactsError: contactsError, results: results.map(function (x) { return { email: x.email, name: x.name, sent: x.sent || x.fixed, saved: x.saved, inText: x.inText }; }) };
 }
 
-// mail goes only to a fixed contact, a Google contact, or an address that already appears in this mailbox
+// mail goes only to a fixed contact, a Google contact, an address that already appears in this mailbox,
+// or an address the caller dictated (it is spelled back to him before he sends)
 function known(email) {
   if (CONTACTS.some(function (c) { return c.email.toLowerCase() === email; })) return true;
   if (GmailApp.search('from:' + email + ' OR to:' + email + ' OR cc:' + email + ' OR "' + email + '"', 0, 1).length > 0) return true;
@@ -140,7 +141,7 @@ function known(email) {
 
 function send(req) {
   const email = String(req.email || '').trim().toLowerCase();
-  if (!ADDRESS.test(email) || !known(email)) return { ok: false, error: 'unknown address' };
+  if (!ADDRESS.test(email) || (req.dictated !== true && !known(email))) return { ok: false, error: 'unknown address' };
   const subject = String(req.subject || '').slice(0, 200);
   const body = String(req.body || '').slice(0, 3000);
   if (!subject || !body) return { ok: false, error: 'empty message' };
