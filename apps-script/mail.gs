@@ -176,8 +176,9 @@ function driveAction(req) {
     const q = action === 'search' ? String(req.query || '').trim().slice(0, 200) : '';
     let files;
     if (q) {
-      const escaped = q.replace(/\\\\/g, '\\\\\\\\'').replace(/'/g, "\\\\'");
-      files = DriveApp.searchFiles("trashed = false and name contains '" + escaped + "'");
+      const safeQuery = q.replace(/['\\\\\\\\]/g, ' ').replace(/\\s+/g, ' ').trim();
+      if (!safeQuery) return { ok: false, error: 'empty search' };
+      files = DriveApp.searchFiles("trashed = false and name contains '" + safeQuery + "'");
     } else {
       files = DriveApp.getRootFolder().getFiles();
     }
