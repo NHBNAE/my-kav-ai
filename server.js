@@ -614,7 +614,7 @@ const callText = s => {
   const log = s.log || [], room = Math.floor(CALL_MAX / (log.length || 1));
   return log.map((x, i) => ('חילוף ' + (i + 1) + ' מתוך ' + log.length + '\nהמשתמש: ' + (x.q || '(שאלה בהקלטה)') + '\nהעוזר: ' + x.a).slice(0, room)).join('\n\n');
 };
-const SUMMARY_NOTE = ' כללי היסוד הם הנחיות לך בלבד ואינם חלק מהשיחה: אל תזכיר אותם, את רשימת המקורות שלך או את ההשקפה שלפיה אתה פועל, וכתוב רק על מה שעלה בשיחה עצמה. עבור על כל החילופים, מהראשון עד האחרון ולפי הסדר, ותן לכל נושא שעלה את מקומו, גם אם המשתמש עבר אחר כך לנושא אחר או תיקן את הכיוון: סוף השיחה אינו חשוב יותר מתחילתה. רק אם בבקשה נאמר במפורש לסכם חלק מסוים, סכם רק אותו. כתוב בניסוח שלך ואל תעתיק את הדברים מילה במילה.';
+const SUMMARY_NOTE = ' כללי היסוד הם הנחיות לך בלבד ואינם חלק מהשיחה: אל תזכיר אותם, את רשימת המקורות שלך או את ההשקפה שלפיה אתה פועל, וכתוב רק על מה שעלה בשיחה עצמה. עבור על כל החילופים, מהראשון עד האחרון ולפי הסדר, ותן לכל נושא שעלה את מקומו, גם אם המשתמש עבר אחר כך לנושא אחר: סוף השיחה אינו חשוב יותר מתחילתה. יוצא מן הכלל הוא נושא שעלה רק משום שהעוזר לא שמע או לא הבין נכון את המשתמש, והמשתמש תיקן אותו: הזכר אותו לכל היותר במשפט אחד, בלי פרק, בלי כותרת ובלי שורה בטבלה, וגם לא בתקציר או במחשבות. רק אם בבקשה נאמר במפורש לסכם חלק מסוים, סכם רק אותו. כתוב בניסוח שלך ואל תעתיק את הדברים מילה במילה.';
 // the subject of a summary: the date of the call, when it began and when the summary was asked for, in Israel time
 const summarySubject = (from, to) => {
   const said = (t, options) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', ...options }).format(t);
@@ -626,21 +626,47 @@ const textOf = a => ((((a.candidates || [])[0] || {}).content || {}).parts || []
 const SLIP = /(?![֐-׿יִ-ﭏA-Za-zÀ-ɏ])\p{L}|[א-ת][A-Za-z]|[A-Za-z][א-ת]|[א-ת]\d+[א-ת]/u;
 const dropSlips = line => line.replace(/(?![֐-׿יִ-ﭏA-Za-zÀ-ɏ])\p{L}/gu, '')
   .replace(/([א-ת])(?:[A-Za-z]{1,3}|\d+)(?=[א-ת])/g, '$1').replace(/([א-ת])(?=[A-Za-z])/g, '$1-').replace(/([A-Za-z])(?=[א-ת])/g, '$1 ');
-// the damaged lines are sent back to be corrected; what is still damaged afterwards loses the foreign characters
-async function repair(text, deadline) {
+// how many single letters have to be changed to turn one line into the other
+const distance = (a, b) => {
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let corner = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const above = row[j];
+      row[j] = Math.min(above + 1, row[j - 1] + 1, corner + (a[i - 1] === b[j - 1] ? 0 : 1));
+      corner = above;
+    }
+  }
+  return row[b.length];
+};
+// a correction may change a few letters; it may not change the layout, a number, or a word of denial
+const isCorrection = (was, now) => {
+  const damaged = SLIP.test(was);
+  const layout = l => (/^(?:#{1,6} |[-•] )?/.exec(l) || [''])[0] + (l.match(/\|/g) || []).length;
+  const numbers = l => (l.match(/\d+/g) || []).join();
+  const denials = l => (l.match(/(?<![א-ת])[ושה]{0,2}(?:לא|אין|אל|בלי|אסור)(?![א-ת])/g) || []).length;
+  if (SLIP.test(now) || layout(was) !== layout(now) || denials(was) !== denials(now)) return false;
+  if (!damaged && numbers(was) !== numbers(now)) return false;
+  const room = damaged ? Math.max(14, was.length / 10) : Math.max(6, was.length / 16);
+  return Math.abs(was.length - now.length) <= room && distance(was, now) <= room;
+};
+// before a summary goes out it is proofread: only the lines that were corrected come back, and each correction is checked.
+// what is still damaged afterwards loses the foreign characters
+async function proofread(text, deadline) {
   const lines = text.split('\n');
-  const bad = lines.map((l, i) => SLIP.test(l) ? i : -1).filter(i => i >= 0).slice(0, 30);
-  if (bad.length) {
+  const rows = lines.map((l, i) => l.trim() ? i : -1).filter(i => i >= 0).slice(0, 150);
+  if (rows.length) {
     try {
-      const a = await textGen({ systemInstruction: { parts: [{ text: 'בשורות הבאות נפלו שיבושי כתיבה: אותיות משפה זרה או ספרות בתוך מילה בעברית. תקן את המילים המשובשות לעברית תקינה לפי ההקשר, ואל תשנה שום דבר אחר. החזר כל שורה עם המספר שלה ואחריו הסימן ¦, שורה אחת לכל מספר, בלי שום תוספת.' }] }, contents: [{ role: 'user', parts: [{ text: bad.map(i => i + '¦' + lines[i]).join('\n') }] }] }, deadline);
+      const sys = 'אתה מגיה טקסט בעברית. תקן אך ורק שגיאות כתיב, טעויות הקלדה, התאמה דקדוקית שגויה, ואותיות משפה זרה או ספרות שנפלו בתוך מילה. אל תשנה ניסוח, סגנון, תוכן, מספרים, ציטוטים או את סימני העיצוב שבתחילת השורה ובתוכה. החזר רק את השורות שתיקנת, כל אחת עם המספר שלה ואחריו הסימן ¦ והשורה המתוקנת בשלמותה, בלי שום תוספת. אם אין מה לתקן, החזר את המילה אין.';
+      const a = await textGen({ systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: 'user', parts: [{ text: rows.map(i => i + '¦' + lines[i].trim()).join('\n') }] }] }, Math.min(deadline, Date.now() + 20000));
       for (const row of textOf(a).split('\n')) {
         const m = /^\s*(\d+)\s*¦(.*)$/.exec(row);
-        if (!m || !bad.includes(+m[1])) continue;
+        if (!m || !rows.includes(+m[1])) continue;
         const was = lines[+m[1]].trim(), fixed = toHebrew(m[2]).trim();
-        // an answer that is much longer or shorter than the line is not a correction of it
-        if (!SLIP.test(fixed) && Math.abs(fixed.length - was.length) <= Math.max(12, was.length / 10)) lines[+m[1]] = fixed;
+        if (fixed && isCorrection(was, fixed)) lines[+m[1]] = fixed;
       }
-    } catch (e) { console.error('text repair failed:', String(e.message).slice(0, 80)); }
+    } catch (e) { console.error('proofreading failed:', String(e.message).slice(0, 80)); }
   }
   return lines.map(l => SLIP.test(l) ? dropSlips(l) : l).join('\n');
 }
@@ -654,7 +680,7 @@ async function summaryDoc(s, draft, deadline) {
   const a = await textGen({ systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: 'user', parts: [{ text: 'הבקשה: ' + draft.topic + '\n\nהשיחה:\n' + talk + '\n\nתוכן ההודעה שאליה יצורף המסמך:\n' + draft.body }] }] }, deadline);
   const written = toHebrew(textOf(a)).trim();
   if (written.length < 100) throw new Error('empty document');
-  const text = await repair(written, deadline);
+  const text = await proofread(written, deadline);
   const name = draft.subject.replace(/(\d):(?=\d)/g, '$1-').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 75) || 'סיכום שיחה';
   return { name: name + '.docx', data: makeDocx(text.slice(0, 40000)).toString('base64') };
 }
@@ -668,7 +694,7 @@ async function summarize(s, what, deadline) {
   console.log('summary of', s.log.length, 'exchanges,', talk.length, 'characters');
   const sys = 'כללי יסוד קבועים: ' + RULES + SUMMARY_NOTE + ' כתוב סיכום מסודר וברור של השיחה שלהלן, שיישלח למשתמש. סכם רק את מה שנאמר בה, בלי להוסיף עובדות, מקורות או חידושים. כתוב בעברית בלבד ובאותיות עבריות. כתוב טקסט רגיל בפסקאות, בלי כוכביות ובלי סימנים מיוחדים, עד 600 מילים. החזר אך ורק את הסיכום.';
   const a = await textGen({ systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: 'user', parts: [{ text: 'מה לסכם: ' + String(what).slice(0, 200) + '\n\nהשיחה:\n' + talk }] }] }, deadline);
-  return cleanBody(await repair(toHebrew(textOf(a)), deadline), SUMMARY_MAX);
+  return cleanBody(await proofread(toHebrew(textOf(a)).trim(), deadline), SUMMARY_MAX);
 }
 async function findContact(s, names, deadline) {
   s.found_mail = [];
