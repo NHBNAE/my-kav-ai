@@ -1,6 +1,7 @@
 // Google Drive bridge for Kav AI. Uses the same Google account as the existing Gmail Apps Script.
 // Drive actions are dispatched by doPost() in mail.gs.
-// Run authorizeDrive() once from the Apps Script editor and approve Google's consent screen.
+// Paste into a new script file named drive in the same project, and replace appsscript.json with the one in this folder.
+// Run authorizeDrive() once from the Apps Script editor, approve Google's consent screen, and publish a new version.
 
 function authorizeDrive() {
   return DriveApp.getRootFolder().getName();
@@ -16,59 +17,60 @@ function driveAction(req) {
   return { ok: false, error: 'unknown drive action' };
 }
 
+const DRIVE_TEXT_TYPES = ['text/plain', 'text/markdown', 'text/csv'];
+const DRIVE_READ_MAX = 12000;
+
 function driveList_(req) {
-  const query = String(req.query || '').trim().toLowerCase().slice(0, 120);
-  const folderId = String(req.folderId || '').trim();
-  const files = DriveApp.searchFiles("trashed = false");
+  // Drive does the search itself: going over every file would take longer than the phone line waits
+  const words = String(req.query || '').trim().slice(0, 120).split(/\s+/).filter(Boolean).slice(0, 6);
+  const q = ['trashed = false', "mimeType != 'application/vnd.google-apps.folder'"].concat(words.map(function (w) {
+    return "title contains '" + w.replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
+  })).join(' and ');
+  const files = DriveApp.searchFiles(q);
   const results = [];
-  while (files.hasNext() && results.length < 30) {
+  while (results.length < 30 && files.hasNext()) {
     const f = files.next();
-    if (query && f.getName().toLowerCase().indexOf(query) < 0) continue;
-    if (folderId) {
-      const parents = f.getParents();
-      let inFolder = false;
-      while (parents.hasNext()) if (parents.next().getId() === folderId) { inFolder = true; break; }
-      if (!inFolder) continue;
-    }
     results.push({ id: f.getId(), name: f.getName(), mimeType: f.getMimeType(), modified: f.getLastUpdated().toISOString() });
   }
-  return { ok: true, files: results };
+  return { ok: true, files: results, more: files.hasNext() };
+}
+
+// the file and its text, or the reason why it cannot be used
+function driveText_(req) {
+  const id = String(req.fileId || '').trim();
+  if (!id) return { error: 'missing fileId' };
+  const file = DriveApp.getFileById(id);
+  if (DRIVE_TEXT_TYPES.indexOf(file.getMimeType()) < 0) return { error: 'unsupported file type: text files only' };
+  return { file: file, text: file.getBlob().getDataAsString('UTF-8') };
 }
 
 function driveRead_(req) {
-  const id = String(req.fileId || '').trim();
-  if (!id) return { ok: false, error: 'missing fileId' };
-  const f = DriveApp.getFileById(id);
-  const mime = f.getMimeType();
-  if (mime !== MimeType.PLAIN_TEXT && mime !== 'text/markdown' && mime !== 'text/csv') {
-    return { ok: false, error: 'unsupported file type: text files only' };
-  }
-  const content = f.getBlob().getDataAsString('UTF-8');
-  return { ok: true, file: { id: id, name: f.getName(), mimeType: mime, content: content.slice(0, 12000), truncated: content.length > 12000 } };
+  const r = driveText_(req);
+  if (r.error) return { ok: false, error: r.error };
+  return { ok: true, file: { id: r.file.getId(), name: r.file.getName(), mimeType: r.file.getMimeType(), content: r.text.slice(0, DRIVE_READ_MAX), truncated: r.text.length > DRIVE_READ_MAX } };
 }
 
 function driveCreate_(req) {
   if (req.confirmed !== true) return { ok: false, error: 'confirmation required' };
   const name = String(req.name || '').trim().slice(0, 180);
-  const content = String(req.content || '').slice(0, 20000);
-  if (!name || !content) return { ok: false, error: 'name and content required' };
-  const folderId = String(req.folderId || '').trim();
-  const blob = Utilities.newBlob(content, 'text/plain', name);
-  const f = folderId ? DriveApp.getFolderById(folderId).createFile(blob) : DriveApp.createFile(blob);
+  const content = String(req.content || '');
+  if (!name || !content.trim()) return { ok: false, error: 'name and content required' };
+  if (content.length > DRIVE_READ_MAX) return { ok: false, error: 'content too long' };
+  const f = DriveApp.createFile(Utilities.newBlob('', 'text/plain', name).setDataFromString(content, 'UTF-8'));
   return { ok: true, file: { id: f.getId(), name: f.getName() } };
 }
 
 function driveUpdate_(req) {
   if (req.confirmed !== true) return { ok: false, error: 'confirmation required' };
-  const id = String(req.fileId || '').trim();
-  if (!id) return { ok: false, error: 'missing fileId' };
-  const f = DriveApp.getFileById(id);
-  const mime = f.getMimeType();
-  if (mime !== MimeType.PLAIN_TEXT && mime !== 'text/markdown' && mime !== 'text/csv') {
-    return { ok: false, error: 'unsupported file type: text files only' };
-  }
-  f.setContent(String(req.content || '').slice(0, 20000));
-  return { ok: true, file: { id: id, name: f.getName() } };
+  const content = String(req.content || '');
+  // an empty text would erase the file
+  if (!content.trim()) return { ok: false, error: 'content required' };
+  const r = driveText_(req);
+  if (r.error) return { ok: false, error: r.error };
+  // a file longer than what can be read was never seen in full, so it is not replaced
+  if (r.text.length > DRIVE_READ_MAX || content.length > DRIVE_READ_MAX) return { ok: false, error: 'file too long' };
+  r.file.setContent(content);
+  return { ok: true, file: { id: r.file.getId(), name: r.file.getName() } };
 }
 
 function driveTrash_(req) {
