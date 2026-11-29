@@ -223,6 +223,11 @@ function known(email) {
   return googleContacts().some(function (c) { return c.email === email; });
 }
 
+function rightToLeft(body) {
+  const safe = body.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r?\n/g, '<br>\n');
+  return '<div dir="rtl" style="direction:rtl;text-align:right">' + safe + '</div>';
+}
+
 function send(req) {
   // a message the owner sends to himself goes to the address of this account
   const self = req.self === true;
@@ -246,6 +251,8 @@ function send(req) {
       const name = String(req.attachment.name || 'summary.docx').replace(/[\\/]/g, ' ').slice(0, 80);
       options.attachments = [Utilities.newBlob(Utilities.base64Decode(file), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', name)];
     }
+    // Gmail shows plain text from left to right, so a Hebrew message also gets a right-to-left version
+    if (/[\u05D0-\u05EA]/.test(body)) options.htmlBody = rightToLeft(body);
     GmailApp.sendEmail(email, subject, body, options);
     props.setProperty('COUNT', day + ':' + (count + 1));
     // the message is already sent, so a problem in saving the favorite is not reported as a failure
