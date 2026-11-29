@@ -174,6 +174,22 @@ const thinkIdx = {};
 // a model that just failed is skipped for a while, so every turn does not first wait for it to time out again
 const downUntil = {};
 const DOWN_MS = 120000;
+// the model sometimes slips Arabic letters into a Hebrew word: each is replaced by the Hebrew letter of the same sound
+const ARABIC = { 'ء': 'א', 'آ': 'א', 'أ': 'א', 'إ': 'א', 'ا': 'א', 'ب': 'ב', 'پ': 'פ', 'ت': 'ת', 'ث': 'ת', 'ج': 'ג', 'چ': 'צ', 'ح': 'ח', 'خ': 'ח', 'د': 'ד', 'ذ': 'ד', 'ر': 'ר', 'ز': 'ז', 'ژ': 'ז', 'س': 'ס', 'ش': 'ש', 'ص': 'צ', 'ض': 'צ', 'ط': 'ט', 'ظ': 'ט', 'ع': 'ע', 'غ': 'ע', 'ف': 'פ', 'ق': 'ק', 'ك': 'כ', 'ک': 'כ', 'گ': 'ג', 'ل': 'ל', 'م': 'מ', 'ن': 'נ', 'ه': 'ה', 'ة': 'ה', 'ہ': 'ה', 'و': 'ו', 'ؤ': 'ו', 'ي': 'י', 'ی': 'י', 'ى': 'י', 'ئ': 'י' };
+const FINAL = { 'כ': 'ך', 'מ': 'ם', 'נ': 'ן', 'פ': 'ף', 'צ': 'ץ' };
+const toHebrew = word => word.replace(/[ً-ٰٟـ]/g, '')
+  .replace(/[ء-يٱ-ۓ]/g, (c, i, w) => { const h = ARABIC[c] || c; return i === w.length - 1 && FINAL[h] ? FINAL[h] : h; });
+// only a word that mixes the two alphabets is changed, so a real quotation in Arabic stays as it is
+const mendWords = text => String(text).replace(/[א-ת؀-ۿ]+/g, w => /[א-ת]/.test(w) && /[؀-ۿ]/.test(w) ? toHebrew(w) : w);
+function mendReply(reply) {
+  for (const c of (reply && reply.candidates) || []) for (const p of (c.content && c.content.parts) || []) {
+    if (p.text) p.text = mendWords(p.text);
+    const args = p.functionCall && p.functionCall.args;
+    for (const k in args || {}) if (typeof args[k] === 'string') args[k] = mendWords(args[k]);
+  }
+  return reply;
+}
+
 async function textGen(body, deadline) {
   const models = TEXT_FALLBACK ? [TEXT_MODEL, TEXT_FALLBACK] : [TEXT_MODEL];
   let lastErr;
@@ -187,7 +203,7 @@ async function textGen(body, deadline) {
       if (lvl) gc.thinkingConfig = { thinkingLevel: lvl };
       try {
         // 503 means the model itself is overloaded, so more keys will not help: with a backup model, give up on this one quickly
-        return await gem(model, { ...body, generationConfig: gc }, deadline, 'text', hasNext ? { retries: 0, ms: 30000 } : { ms: 40000 });
+        return mendReply(await gem(model, { ...body, generationConfig: gc }, deadline, 'text', hasNext ? { retries: 0, ms: 30000 } : { ms: 40000 }));
       } catch (e) {
         lastErr = e;
         if (e.status === 400 && /think/i.test(e.message) && (thinkIdx[model] || 0) < THINK.length - 1) { thinkIdx[model] = (thinkIdx[model] || 0) + 1; continue; }
@@ -589,6 +605,8 @@ const unquote = v => v.trim().replace(/^[\s"'״“”.,]+|[\s"'״“”.,!?;:]+$
 const cleanSubject = v => String(v || '').replace(/\s+/g, ' ').trim().slice(0, 150);
 const cleanBody = (v, max) => String(v || '').trim().slice(0, max || 1500);
 const SUMMARY_MAX = 5000;
+// in a written message every sentence starts on its own line; the dot after a list number or an initial does not end one
+const perLine = text => String(text).replace(/(\S*?)([.!?…]+["״')]?)[ \t]+(?=\S)/g, (all, word, end) => end === '.' && /^(?:\d{1,3}|[א-ת])$/.test(word) ? all : word + end + '\n');
 const SELF_RE = /^(?:אני|אלי|אליי|עצמי|לעצמי|me|myself)$/i;
 // the owner of the mailbox: the script knows the address, so it is not searched for and not spelled
 const SELF = { self: true, email: '', name: 'עצמך', sent: true };
@@ -596,9 +614,9 @@ const SELF = { self: true, email: '', name: 'עצמך', sent: true };
 async function summarize(s, what, deadline) {
   const talk = (s.log || []).map(x => 'המשתמש: ' + (x.q || '(שאלה בהקלטה)') + '\nהעוזר: ' + x.a).join('\n\n').slice(-30000);
   if (!talk) return '';
-  const sys = 'כללי יסוד קבועים: ' + RULES + ' כתוב סיכום מסודר וברור של השיחה שלהלן, שיישלח למשתמש. סכם רק את מה שנאמר בה, בלי להוסיף עובדות, מקורות או חידושים. אם המשתמש ביקש לסכם חלק מסוים, סכם רק אותו. כתוב טקסט רגיל בפסקאות, בלי כוכביות ובלי סימנים מיוחדים, עד 600 מילים. החזר אך ורק את הסיכום.';
+  const sys = 'כללי יסוד קבועים: ' + RULES + ' כתוב סיכום מסודר וברור של השיחה שלהלן, שיישלח למשתמש. סכם רק את מה שנאמר בה, בלי להוסיף עובדות, מקורות או חידושים. אם המשתמש ביקש לסכם חלק מסוים, סכם רק אותו. כתוב בעברית בלבד ובאותיות עבריות. כתוב טקסט רגיל בפסקאות, בלי כוכביות ובלי סימנים מיוחדים, עד 600 מילים. החזר אך ורק את הסיכום.';
   const a = await textGen({ systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: 'user', parts: [{ text: 'מה לסכם: ' + String(what).slice(0, 200) + '\n\nהשיחה:\n' + talk }] }] }, deadline);
-  return cleanBody(((((a.candidates || [])[0] || {}).content || {}).parts || []).filter(p => !p.thought).map(p => p.text || '').join(''), SUMMARY_MAX);
+  return cleanBody(toHebrew(((((a.candidates || [])[0] || {}).content || {}).parts || []).filter(p => !p.thought).map(p => p.text || '').join('')), SUMMARY_MAX);
 }
 async function findContact(s, names, deadline) {
   s.found_mail = [];
@@ -846,7 +864,7 @@ async function mailStep(s, q, id) {
     return runJob(s, id, async () => {
       let said;
       try {
-        const j = await mailCall({ action: 'drive_create', name: draft.subject, content: draft.body, confirmed: true }, 25000, Date.now() + 30000);
+        const j = await mailCall({ action: 'drive_create', name: draft.subject, content: perLine(draft.body), confirmed: true }, 25000, Date.now() + 30000);
         if (j.ok) { draft.saved_doc = true; said = 'המסמך נשמר בדרייב'; } else { console.error(id, 'drive document refused:', String(j.error).slice(0, 160)); said = 'המסמך לא נשמר בדרייב'; }
       } catch (e) {
         console.error(id, 'drive document failed:', String(e.message).slice(0, 120));
@@ -881,7 +899,7 @@ async function mailStep(s, q, id) {
 async function mailSend(s, draft, id) {
   let said;
   try {
-    const j = await mailCall({ action: 'send', email: draft.email, subject: draft.subject, body: draft.body, dictated: !!draft.dictated, name: draft.name, aliases: draft.aliases, self: !!draft.self }, 25000, Date.now() + 30000);
+    const j = await mailCall({ action: 'send', email: draft.email, subject: draft.subject, body: perLine(draft.body), dictated: !!draft.dictated, name: draft.name, aliases: draft.aliases, self: !!draft.self }, 25000, Date.now() + 30000);
     if (j.ok) said = 'המייל נשלח';
     else { console.error(id, 'mail refused:', String(j.error).slice(0, 120)); said = 'המייל לא נשלח'; }
   } catch (e) {
