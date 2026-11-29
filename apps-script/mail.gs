@@ -239,11 +239,18 @@ function send(req) {
     const saved = String(props.getProperty('COUNT') || '').split(':');
     const count = saved[0] === day ? Number(saved[1]) : 0;
     if (count >= DAILY_LIMIT) return { ok: false, error: 'daily limit' };
-    GmailApp.sendEmail(email, subject, body);
+    // a document may be attached only to a message the owner sends to himself
+    const file = self && req.attachment ? String(req.attachment.data || '') : '';
+    const options = {};
+    if (file && file.length < 4000000) {
+      const name = String(req.attachment.name || 'summary.docx').replace(/[\\/]/g, ' ').slice(0, 80);
+      options.attachments = [Utilities.newBlob(Utilities.base64Decode(file), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', name)];
+    }
+    GmailApp.sendEmail(email, subject, body, options);
     props.setProperty('COUNT', day + ':' + (count + 1));
     // the message is already sent, so a problem in saving the favorite is not reported as a failure
     try { if (!self) remember(email, req.name, req.aliases); } catch (err) { console.error('favorite not saved: ' + err); }
-    return { ok: true };
+    return { ok: true, attached: !!options.attachments };
   } finally {
     lock.releaseLock();
   }
