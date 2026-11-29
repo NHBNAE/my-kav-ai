@@ -497,7 +497,7 @@ async function findContact(s, names, deadline) {
   try {
     const j = await mailCall({ action: 'find', names: [].concat(names || []).map(String).slice(0, 4) }, 25000, deadline);
     if (!j.ok || !Array.isArray(j.results)) throw new Error(String(j.error || 'no results'));
-    s.found_mail = j.results.slice(0, 5).map(x => ({ email: String(x.email), name: String(x.name || '').replace(/@.*/, '').trim() || String(x.email).split('@')[0], sent: !!x.sent, saved: !!x.saved, inText: !!x.inText }));
+    s.found_mail = j.results.slice(0, 5).map(x => ({ email: String(x.email), name: String(x.name || '').replace(/@.*/, '').trim() || String(x.email).split('@')[0], sent: !!x.sent, saved: !!x.saved, inText: !!x.inText, fav: !!x.fav, close: !!x.close }));
     if (j.contactsError) console.error('mail contacts failed:', String(j.contactsError).slice(0, 160));
     console.log('mail search results:', s.found_mail.length);
     return true;
@@ -521,13 +521,16 @@ async function setRecipient(s, names, address, deadline) {
   const ok = await findContact(s, dictated ? [address] : names, deadline);
   if (dictated) {
     // an address that is not already known is used as dictated; it is spelled back with a warning
-    s.form.to = s.found_mail.find(x => x.email.toLowerCase() === address) || { email: address, name: address.split('@')[0], dictated: true };
+    s.form.to = s.found_mail.find(x => x.email.toLowerCase() === address) || { email: address, name: names[0] || address.split('@')[0], dictated: true };
     s.found_mail = [s.form.to];
+    s.form.aliases = names;
     return '';
   }
   if (!ok) return 'החיפוש לא זמין כרגע';
   if (!s.found_mail.length) return 'לא נמצא נמען בשם ' + names[0];
   s.form.to = s.found_mail[0];
+  // the names the caller used are kept with the address once the mail is sent
+  s.form.aliases = names;
   return '';
 }
 async function prepareMail(s, a, deadline) {
@@ -564,7 +567,7 @@ const mailShow = (s, notice) => {
   s.miss = 0;
   s.draft = null;
   if (!f.to || !f.subject || !f.body) return formAsk(s, notice);
-  s.draft = { ...f.to, subject: f.subject, body: f.body };
+  s.draft = { ...f.to, aliases: f.aliases || [], subject: f.subject, body: f.body };
   const out = mailAsk(s);
   return notice ? out.replace('read=', 'read=t-' + sp(notice) + '.') : out;
 };
@@ -579,7 +582,7 @@ const fieldAsk = (s, key) => {
   s.name = 'm' + s.e + 'n' + s.n;
   return 'read=t-' + sp(prompt + ' אחרי הצליל ובסיום הקישו סולמית') + (beepOk[s.d] ? '.f-' + s.d + '/beep' : '') + '=' + s.p + ',no,record,' + s.d + ',' + s.name + ',no,,,1,' + max;
 };
-const TO_SYS = 'בהקלטה המשתמש אומר שם של נמען למייל, או כתובת מייל. החזר אך ורק JSON בצורה {"names":["השם כפי שנאמר","תעתיק לאנגלית"],"email":""}. אם נאמרה כתובת, כתוב אותה ב-email באותיות אנגליות והשאר את names ריק.';
+const TO_SYS = 'בהקלטה המשתמש אומר שם של נמען למייל, או כתובת מייל. החזר אך ורק JSON בצורה {"names":["השם כפי שנאמר","תעתיק לאנגלית"],"email":""}. אם נאמרה כתובת, כתוב אותה ב-email באותיות אנגליות, ואז כתוב ב-names רק שם של אדם אם נאמר גם שם.';
 const TEXT_SYS = 'תמלל את ההקלטה מילה במילה, עם פיסוק, בשפה שבה נאמרה. החזר אך ורק את התמלול, בלי תוספות. אם לא נאמר דבר החזר מחרוזת ריקה.';
 // downloads the recording of one detail, transcribes it and shows the menu or the draft
 async function fieldJob(s, id) {
@@ -643,7 +646,7 @@ const mailAsk = (s, lines) => {
   s.p = 'E' + s.e + s.n;
   const d = s.draft;
   // the address is read too, since the search may find the wrong person
-  const warn = d && (d.dictated ? ['שימו לב זו כתובת חדשה שנקלטה מההקלטה בדקו אותה אות אות'] : d.inText ? ['שימו לב הכתובת נמצאה בתוך טקסט של הודעה'] : d.sent || d.saved ? [] : ['שימו לב לא נמצא ששלחת בעבר לכתובת הזאת']);
+  const warn = d && (d.dictated ? ['שימו לב זו כתובת חדשה שנקלטה מההקלטה בדקו אותה אות אות'] : d.inText ? ['שימו לב הכתובת נמצאה בתוך טקסט של הודעה'] : d.close ? ['שימו לב השם נמצא במועדפים באיות דומה ולא זהה'] : d.sent || d.saved ? [] : ['שימו לב לא נמצא ששלחת בעבר לכתובת הזאת']);
   const say = (lines || ['טיוטת מייל אל ' + d.name, 'הכתובת ' + spellEmail(d.email)].concat(warn, 'הנושא', d.subject, 'ההודעה', d.body)).concat(MAIL_MENU, (s.found_mail || []).length > 1 ? ['לנמען אפשרי אחר הקש 7'] : []);
   return 'read=' + say.map(x => 't-' + sp(x)).join('.') + '=' + s.p + ',no,1,1,15' + TAP_EMPTY;
 };
@@ -658,7 +661,7 @@ const spellEmail = a => {
   const spell = x => [...x].map(c => SPELL[c] || c).join(' ');
   return spell(user) + ' שטרודל ' + (domain === 'gmail.com' ? 'ג׳ימייל נקודה קום' : spell(domain || ''));
 };
-const mailDetails = d => ['השם ' + d.name, 'הכתובת ' + spellEmail(d.email), d.dictated ? 'כתובת חדשה שנקלטה מההקלטה' : d.inText ? 'הכתובת נמצאה בתוך טקסט של הודעה' : d.sent ? 'כבר שלחת לכתובת הזאת' : d.saved ? 'הכתובת שמורה באנשי הקשר' : 'לא נמצא ששלחת בעבר לכתובת הזאת'];
+const mailDetails = d => ['השם ' + d.name, 'הכתובת ' + spellEmail(d.email), d.dictated ? 'כתובת חדשה שנקלטה מההקלטה' : d.inText ? 'הכתובת נמצאה בתוך טקסט של הודעה' : d.close ? 'מהמועדפים לפי שם דומה' : d.fav ? 'מהמועדפים' : d.sent ? 'כבר שלחת לכתובת הזאת' : d.saved ? 'הכתובת שמורה באנשי הקשר' : 'לא נמצא ששלחת בעבר לכתובת הזאת'];
 // a new wording of the same message; the recipient never changes here
 async function mailRewrite(s) {
   const d = s.draft;
@@ -708,7 +711,7 @@ async function mailStep(s, q, id) {
 async function mailSend(s, draft, id) {
   let said;
   try {
-    const j = await mailCall({ action: 'send', email: draft.email, subject: draft.subject, body: draft.body, dictated: !!draft.dictated }, 25000, Date.now() + 30000);
+    const j = await mailCall({ action: 'send', email: draft.email, subject: draft.subject, body: draft.body, dictated: !!draft.dictated, name: draft.name, aliases: draft.aliases }, 25000, Date.now() + 30000);
     if (j.ok) said = 'המייל נשלח';
     else { console.error(id, 'mail refused:', String(j.error).slice(0, 120)); said = 'המייל לא נשלח'; }
   } catch (e) {
