@@ -18,6 +18,7 @@ function driveAction(req) {
 }
 
 const DRIVE_TEXT_TYPES = ['text/plain', 'text/markdown', 'text/csv'];
+const DRIVE_DOC = 'application/vnd.google-apps.document';
 const DRIVE_READ_MAX = 12000;
 
 function driveList_(req) {
@@ -40,7 +41,8 @@ function driveText_(req) {
   const id = String(req.fileId || '').trim();
   if (!id) return { error: 'missing fileId' };
   const file = DriveApp.getFileById(id);
-  if (DRIVE_TEXT_TYPES.indexOf(file.getMimeType()) < 0) return { error: 'unsupported file type: text files only' };
+  if (file.getMimeType() === DRIVE_DOC) return { file: file, text: DocumentApp.openById(id).getBody().getText() };
+  if (DRIVE_TEXT_TYPES.indexOf(file.getMimeType()) < 0) return { error: 'unsupported file type: text files and Google documents only' };
   return { file: file, text: file.getBlob().getDataAsString('UTF-8') };
 }
 
@@ -56,8 +58,10 @@ function driveCreate_(req) {
   const content = String(req.content || '');
   if (!name || !content.trim()) return { ok: false, error: 'name and content required' };
   if (content.length > DRIVE_READ_MAX) return { ok: false, error: 'content too long' };
-  const f = DriveApp.createFile(Utilities.newBlob('', 'text/plain', name).setDataFromString(content, 'UTF-8'));
-  return { ok: true, file: { id: f.getId(), name: f.getName() } };
+  const doc = DocumentApp.create(name);
+  doc.getBody().setText(content);
+  doc.saveAndClose();
+  return { ok: true, file: { id: doc.getId(), name: name } };
 }
 
 function driveUpdate_(req) {
@@ -67,6 +71,7 @@ function driveUpdate_(req) {
   if (!content.trim()) return { ok: false, error: 'content required' };
   const r = driveText_(req);
   if (r.error) return { ok: false, error: r.error };
+  if (r.file.getMimeType() === DRIVE_DOC) return { ok: false, error: 'a Google document is not replaced' };
   // a file longer than what can be read was never seen in full, so it is not replaced
   if (r.text.length > DRIVE_READ_MAX || content.length > DRIVE_READ_MAX) return { ok: false, error: 'file too long' };
   r.file.setContent(content);

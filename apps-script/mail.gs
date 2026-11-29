@@ -224,10 +224,12 @@ function known(email) {
 }
 
 function send(req) {
-  const email = String(req.email || '').trim().toLowerCase();
-  if (!ADDRESS.test(email) || (req.dictated !== true && !known(email))) return { ok: false, error: 'unknown address' };
+  // a message the owner sends to himself goes to the address of this account
+  const self = req.self === true;
+  const email = self ? Session.getEffectiveUser().getEmail().toLowerCase() : String(req.email || '').trim().toLowerCase();
+  if (!ADDRESS.test(email) || (!self && req.dictated !== true && !known(email))) return { ok: false, error: 'unknown address' };
   const subject = String(req.subject || '').slice(0, 200);
-  const body = String(req.body || '').slice(0, 3000);
+  const body = String(req.body || '').slice(0, 12000);
   if (!subject || !body) return { ok: false, error: 'empty message' };
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
@@ -240,7 +242,7 @@ function send(req) {
     GmailApp.sendEmail(email, subject, body);
     props.setProperty('COUNT', day + ':' + (count + 1));
     // the message is already sent, so a problem in saving the favorite is not reported as a failure
-    try { remember(email, req.name, req.aliases); } catch (err) { console.error('favorite not saved: ' + err); }
+    try { if (!self) remember(email, req.name, req.aliases); } catch (err) { console.error('favorite not saved: ' + err); }
     return { ok: true };
   } finally {
     lock.releaseLock();
