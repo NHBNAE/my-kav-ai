@@ -615,6 +615,12 @@ const callText = s => {
   return log.map((x, i) => ('חילוף ' + (i + 1) + ' מתוך ' + log.length + '\nהמשתמש: ' + (x.q || '(שאלה בהקלטה)') + '\nהעוזר: ' + x.a).slice(0, room)).join('\n\n');
 };
 const SUMMARY_NOTE = ' כללי היסוד הם הנחיות לך בלבד ואינם חלק מהשיחה: אל תזכיר אותם, את רשימת המקורות שלך או את ההשקפה שלפיה אתה פועל, וכתוב רק על מה שעלה בשיחה עצמה. עבור על כל החילופים, מהראשון עד האחרון ולפי הסדר, ותן לכל נושא שעלה את מקומו, גם אם המשתמש עבר אחר כך לנושא אחר או תיקן את הכיוון: סוף השיחה אינו חשוב יותר מתחילתה. רק אם בבקשה נאמר במפורש לסכם חלק מסוים, סכם רק אותו. כתוב בניסוח שלך ואל תעתיק את הדברים מילה במילה.';
+// the subject of a summary: the date of the call, when it began and when the summary was asked for, in Israel time
+const summarySubject = (from, to) => {
+  const said = (t, options) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', ...options }).format(t);
+  const clock = t => said(t, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  return 'סיכום שיחה עם העוזר הקולי בתאריך: ' + said(from, { day: '2-digit', month: '2-digit' }).replace('/', '-') + ', משעה: ' + clock(from) + ' עד שעה: ' + clock(to);
+};
 const textOf = a => ((((a.candidates || [])[0] || {}).content || {}).parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
 // the model sometimes drops a letter of another alphabet, or a digit, into a Hebrew word
 const SLIP = /(?![֐-׿יִ-ﭏA-Za-zÀ-ɏ])\p{L}|[א-ת][A-Za-z]|[A-Za-z][א-ת]|[א-ת]\d+[א-ת]/u;
@@ -643,13 +649,13 @@ async function summaryDoc(s, draft, deadline) {
   const talk = callText(s);
   const sys = 'כללי יסוד קבועים: ' + RULES + SUMMARY_NOTE + ' כתוב מסמך מסודר, מפורט ומעוצב בעברית על השיחה שלהלן, שיישלח למשתמש. אורכו 700 עד 1500 מילים, לפי כמות התוכן, בלי חזרות ובלי מילוי. ' +
     'סימני העיצוב המותרים במסמך הזה בלבד: שורה שמתחילה ב-"# " היא הכותרת הראשית, "## " כותרת פרק, "### " כותרת משנה, "- " פריט ברשימה, ושורות טבלה בצורה | תא | תא | כשהשורה הראשונה היא כותרות העמודות. אל תשתמש בכוכביות. ' +
-    'הפרקים לפי הסדר: תקציר. הרחבה והסברים, עם כותרת משנה לכל נושא לפי סדר השיחה. טבלה מסכמת של כל הנושאים, לפחות טבלה אחת של עד ארבע עמודות. המחשבות שלך: נסח במילים שלך, בקצרה ובלשון מסודרת, את הדעות, הרצונות, השאלות והרעיונות שהמשתמש עצמו הביע, בפנייה אליו בגוף שני. אל תצטט את דבריו, והשמט גמגומים ומילות מילוי. אל תוסיף דבר שלא הביע, ואם לא הביע כאלה כתוב זאת. מחשבות והצעות של העוזר: הערות, שאלות להמשך והצעות, מופרדות בבירור מדברי המשתמש. ' +
+    'חובה לכתוב את כל הפרקים הבאים, לפי הסדר וכל אחד תחת כותרת "## ", בלי לדלג על אף אחד. הראשון: תקציר של כמה משפטים. אחריו: הרחבה והסברים, עם כותרת משנה לכל נושא לפי סדר השיחה. טבלה מסכמת של כל הנושאים, לפחות טבלה אחת של עד ארבע עמודות. המחשבות שלך: נסח במילים שלך, בקצרה ובלשון מסודרת, את הדעות, הרצונות, השאלות והרעיונות שהמשתמש עצמו הביע, בפנייה אליו בגוף שני. אל תצטט את דבריו, והשמט גמגומים ומילות מילוי. אל תוסיף דבר שלא הביע, ואם לא הביע כאלה כתוב זאת. מחשבות והצעות של העוזר: הערות, שאלות להמשך והצעות, מופרדות בבירור מדברי המשתמש. ' +
     'כתוב בעברית ובאותיות עבריות. אל תמציא עובדות, ציטוטים או מקורות, ואל תייחס למשתמש דבר שלא אמר. בענייני תורה והלכה אל תחדש, אל תוסיף מקורות או פירושים שלא עלו בשיחה ואל תפסוק: רק סדר והבהר את מה שנאמר, וגם בפרק של העוזר הסתפק בשאלות ובהצעות לסידור. החזר אך ורק את המסמך.';
   const a = await textGen({ systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: 'user', parts: [{ text: 'הבקשה: ' + draft.topic + '\n\nהשיחה:\n' + talk + '\n\nתוכן ההודעה שאליה יצורף המסמך:\n' + draft.body }] }] }, deadline);
   const written = toHebrew(textOf(a)).trim();
   if (written.length < 100) throw new Error('empty document');
   const text = await repair(written, deadline);
-  const name = draft.subject.replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'סיכום שיחה';
+  const name = draft.subject.replace(/(\d):(?=\d)/g, '$1-').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 75) || 'סיכום שיחה';
   return { name: name + '.docx', data: makeDocx(text.slice(0, 40000)).toString('base64') };
 }
 const SELF_RE = /^(?:אני|אלי|אליי|עצמי|לעצמי|me|myself)$/i;
@@ -726,7 +732,7 @@ async function prepareMail(s, a, deadline) {
       s.form.body = text;
       s.form.doc = String(a.summary_of).slice(0, 200);
       s.form.noDoc = false;
-      if (!cleanSubject(a.subject)) s.form.subject = 'סיכום שיחה מתאריך ' + new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', day: 'numeric', month: 'numeric' }).format(new Date()).replace('/', ' ');
+      if (!cleanSubject(a.subject)) s.form.subject = summarySubject(s.born, Date.now());
     } else missing = (s.log || []).length ? 'לא הצלחתי לכתוב סיכום' : 'עדיין אין בשיחה הזאת מה לסכם';
   }
   const self = a.to_me === true;
@@ -1260,7 +1266,7 @@ app.get('/', (q, r) => { r.set('Access-Control-Allow-Origin', '*'); r.send('ok')
 
 // ---------- shared helpers of the call flow ----------
 const idOf = q => String(q.ApiCallId || 'x').replace(/[^a-zA-Z0-9]/g, '').slice(-24) || 'x';
-const newSession = (d, sys, g, extra) => Object.assign({ d, sys, g, n: 0, hn: 0, mode: '', job: null, vc: '', pace: '', len: '', h: [], p: '', name: '', r: '', t: 0, e: crypto.randomBytes(3).toString('hex') }, extra || {});
+const newSession = (d, sys, g, extra) => Object.assign({ born: Date.now(), d, sys, g, n: 0, hn: 0, mode: '', job: null, vc: '', pace: '', len: '', h: [], p: '', name: '', r: '', t: 0, e: crypto.randomBytes(3).toString('hex') }, extra || {});
 
 // every turn uses a new parameter and file name, because Yemot accumulates parameters across requests
 // (s.e keeps the names unique even if this server restarted in the middle of a call)
